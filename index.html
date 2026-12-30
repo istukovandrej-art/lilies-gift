@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Сияющие лилии</title>
+  <script src="https://telegram.org"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #191326 0%, #09070f 65%, #050408 100%);
+      color: #f7eefc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .caption {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: max(36px, env(safe-area-inset-bottom, 24px));
+      text-align: center;
+      padding: 0 20px;
+      font-size: 16px;
+      letter-spacing: 0.04em;
+      color: rgba(255, 236, 250, 0.92);
+      text-shadow: 0 0 18px rgba(255, 145, 215, 0.55);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 1.1s ease, transform 1.1s ease;
+      pointer-events: none;
+    }
+
+    .caption.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="caption" class="caption">Нежность в каждом символе.</div>
+
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      if (tg.setHeaderColor) tg.setHeaderColor("#09070f");
+      if (tg.setBackgroundColor) tg.setBackgroundColor("#050408");
+    }
+
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+    const captionEl = document.getElementById("caption");
+
+    const GLYPHS = Array.from("СИЯЮЩИЕЛИЛИИ");
+
+    // Тайминги цикла (~22 с)
+    const INTRO_END = 8.0;      // 1. сборка букета
+    const HOLD_END = 15.5;      // 2. собран + вращение + подпись
+    const OUTRO_END = 21.0;     // 3. разлёт букв
+    const CYCLE_SECONDS = 22.0;
+
+    const FLIGHT_IN = 1.7;      // длительность прилёта одной буквы
+    const FLIGHT_OUT = 1.7;     // длительность разлёта одной буквы
+    const INTRO_SPAN = INTRO_END - FLIGHT_IN;              // окно старта прилёта
+    const OUTRO_SPAN = OUTRO_END - HOLD_END - FLIGHT_OUT;  // окно старта разлёта
+
+    const CAPTION_IN = 8.3;     // подпись снизу проявляется
+    const CAPTION_OUT = 15.8;   // подпись скрывается
+
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    function rand(seed) {
+      const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+      return x - Math.floor(x);
+    }
+
+    function easeOutCubic(t) {
+      return 1 - Math.pow(1 - t, 3);
+    }
+
+    function easeInCubic(t) {
+      return t * t * t;
+    }
+
+    function clamp01(v) {
+      return Math.max(0, Math.min(1, v));
+    }
+
+    function rotateVec(x, y, z, rx, ry) {
+      const cy = Math.cos(ry);
+      const sy = Math.sin(ry);
+      const x1 = x * cy + z * sy;
+      const z1 = -x * sy + z * cy;
+
+      const cx = Math.cos(rx);
+      const sx = Math.sin(rx);
+      const y2 = y * cx - z1 * sx;
+      const z2 = y * sx + z1 * cx;
+
+      return { x: x1, y: y2, z: z2 };
+    }
+
+    function buildBouquetPoints() {
+      const points = [];
+      let idx = 1;
+
+      const flowers = [
+        { ox: 0.0, oy: -1.35, oz: 0.0, tiltX: -0.25, tiltY: 0.0, scale: 1.05, hue: 325 },
+        { ox: -1.12, oy: -0.92, oz: 0.36, tiltX: -0.35, tiltY: -0.58, scale: 0.88, hue: 312 },
+        { ox: 1.12, oy: -0.88, oz: -0.28, tiltX: -0.3, tiltY: 0.62, scale: 0.9, hue: 336 },
+        { ox: -0.55, oy: -0.55, oz: -0.78, tiltX: -0.22, tiltY: -0.25, scale: 0.78, hue: 298 },
+        { ox: 0.62, oy: -0.52, oz: 0.72, tiltX: -0.28, tiltY: 0.35, scale: 0.8, hue: 320 }
+      ];
+
+      // delay — доля (0..1) внутри окна СТАРТА прилёта: порядок снизу вверх
+      // (стебли -> бутоны -> тычинки). Стартовая точка — случайная точка экрана.
+      function pushPoint(start, end, r, g, b, size, delay) {
+        points.push({
+          sx: start.x,
+          sy: start.y,
+          sz: start.z,
+          ex: end.x,
+          ey: end.y,
+          ez: end.z,
+          r,
+          g,
+          b,
+          size,
+          delay,
+          rsx: rand(idx * 2.13),
+          rsy: rand(idx * 4.71),
+          rss: 0.5 + rand(idx * 6.29) * 0.6,
+          glyph: GLYPHS[idx % GLYPHS.length]
+        });
+        idx++;
+      }
+
+      for (let fIdx = 0; fIdx < flowers.length; fIdx++) {
+        const f = flowers[fIdx];
+        const stemSteps = 80;
+        for (let s = 0; s <= stemSteps; s++) {
+          const t = s / stemSteps;
+          const x = f.ox * (1 - t * 0.82) + Math.sin(t * Math.PI) * f.ox * 0.08;
+          const y = f.oy + t * (2.65 - f.oy);
+          const z = f.oz * (1 - t * 0.82);
+          pushPoint(
+            { x: x * 0.6, y: y + 0.35, z: z * 0.6 },
+            { x, y, z },
+            88,
+            205,
+            135,
+            8,
+            0.02 + fIdx * 0.045 + t * 0.09
+          );
+        }
+
+        const petals = 6;
+        for (let p = 0; p < petals; p++) {
+          const baseAngle = (p / petals) * Math.PI * 2;
+          const rows = 16;
+          const cols = 7;
+
+          for (let r = 1; r <= rows; r++) {
+            const u = r / rows;
+            for (let c = -cols; c <= cols; c++) {
+              if (Math.abs(c) > Math.ceil((1 - Math.abs(u - 0.45) * 1.45) * cols)) {
+                continue;
+              }
+              const v = c / cols;
+
+              const closedR = (0.14 + u * 0.36) * f.scale;
+              const closedY = -u * 0.85 * f.scale;
+              const closedA = baseAngle + v * 0.22;
+
+              const openR = (0.12 + Math.pow(u, 0.88) * 1.02) * f.scale;
+              const curl = Math.pow(u, 2.2) * 0.46 * f.scale;
+              const openY = (-u * 0.56 + curl) * f.scale;
+              const openA = baseAngle + v * (0.42 * (1 - u * 0.35));
+
+              const sLocal = rotateVec(
+                Math.cos(closedA) * closedR,
+                closedY,
+                Math.sin(closedA) * closedR,
+                f.tiltX,
+                f.tiltY
+              );
+
+              const eLocal = rotateVec(
+                Math.cos(openA) * openR,
+                openY,
+                Math.sin(openA) * openR,
+                f.tiltX,
+                f.tiltY
+              );
+
+              const cr = Math.round(255);
+              const cg = Math.round(135 + u * 105 - Math.abs(v) * 20);
+              const cb = Math.round(205 + u * 48);
+
+              pushPoint(
+                { x: f.ox + sLocal.x, y: f.oy + sLocal.y, z: f.oz + sLocal.z },
+                { x: f.ox + eLocal.x, y: f.oy + eLocal.y, z: f.oz + eLocal.z },
+                cr,
+                cg,
+                cb,
+                9,
+                0.34 + fIdx * 0.05 + u * 0.07 + Math.abs(v) * 0.02
+              );
+            }
+          }
+        }
+
+        for (let st = 0; st < 9; st++) {
+          const sa = (st / 9) * Math.PI * 2 + 0.3;
+          for (let k = 1; k <= 9; k++) {
+            const u = k / 9;
+            const local = rotateVec(
+              Math.cos(sa) * u * 0.34 * f.scale,
+              -u * 0.68 * f.scale,
+              Math.sin(sa) * u * 0.34 * f.scale,
+              f.tiltX,
+              f.tiltY
+            );
+            const tip = k === 9;
+            pushPoint(
+              { x: f.ox + local.x * 0.35, y: f.oy + local.y * 0.5, z: f.oz + local.z * 0.35 },
+              { x: f.ox + local.x, y: f.oy + local.y, z: f.oz + local.z },
+              tip ? 255 : 245,
+              tip ? 225 : 235,
+              tip ? 110 : 175,
+              tip ? 11 : 8,
+              0.74 + fIdx * 0.03 + u * 0.05
+            );
+          }
+        }
+      }
+
+      return points;
+    }
+
+    const bouquet = buildBouquetPoints();
+    let startTime = performance.now();
+
+    // Плавное вращение вокруг оси Y только во время "удержания" (8–15.5 с).
+    // Скорость снижена ~в 1.6 раза относительно прежней (4π -> 4.7π радиан
+    // на более длинном окне удержания).
+    function spinAngle(elapsed) {
+      const t = clamp01((elapsed - INTRO_END) / (HOLD_END - INTRO_END));
+      const eased = t * t * (3 - 2 * t);
+      return eased * Math.PI * 4.7;
+    }
+
+    function render(now) {
+      const elapsed = ((now - startTime) / 1000) % CYCLE_SECONDS;
+
+      ctx.clearRect(0, 0, width, height);
+
+      const rotY = spinAngle(elapsed);
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+
+      captionEl.classList.toggle(
+        "visible",
+        elapsed >= CAPTION_IN && elapsed <= CAPTION_OUT
+      );
+
+      const scale = Math.min(width, height) * 0.22;
+      const cx = width * 0.5;
+      const cy = height * 0.49;
+      const camera = 5.4;
+
+      const projected = [];
+
+      for (let i = 0; i < bouquet.length; i++) {
+        const p = bouquet[i];
+
+        // 1. Прилёт: своя задержка у каждой буквы (стебли -> бутоны -> тычинки).
+        const tIn = easeOutCubic(clamp01((elapsed - p.delay * INTRO_SPAN) / FLIGHT_IN));
+
+        // 3. Разлёт обратно — в обратном порядке (последние прилетели — первыми улетают).
+        const outStart = HOLD_END + (1 - p.delay) * OUTRO_SPAN;
+        const tOut = easeInCubic(clamp01((elapsed - outStart) / FLIGHT_OUT));
+
+        if (tIn <= 0 || tOut >= 1) continue;
+
+        // Собранная 3D-позиция: бутон раскрывается вместе с прилётом буквы.
+        const x = p.sx + (p.ex - p.sx) * tIn;
+        const y = p.sy + (p.ey - p.sy) * tIn;
+        const z = p.sz + (p.ez - p.sz) * tIn;
+
+        const rx = x * cosY + z * sinY;
+        const rz = -x * sinY + z * cosY;
+
+        const perspective = camera / (camera + rz + 1.5);
+        let px = cx + rx * scale * perspective;
+        let py = cy + y * scale * perspective;
+
+        // Случайная точка экрана — старт прилёта и финиш разлёта.
+        const rsx = p.rsx * width;
+        const rsy = p.rsy * height;
+
+        px = rsx + (px - rsx) * tIn;
+        py = rsy + (py - rsy) * tIn;
+
+        if (tOut > 0) {
+          px += (rsx - px) * tOut;
+          py += (rsy - py) * tOut;
+        }
+
+        const alpha = tIn * (1 - tOut);
+        if (alpha <= 0.02) continue;
+
+        projected.push({ px, py, rz, perspective, alpha, p, tIn });
+      }
+
+      projected.sort((a, b) => b.rz - a.rz);
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let i = 0; i < projected.length; i++) {
+        const item = projected[i];
+        const { p, px, py, perspective, alpha, tIn } = item;
+        const shade = clamp01(0.55 + perspective * 0.5);
+        const sizeMix = p.rss + (1 - p.rss) * tIn;
+        const fontSize = Math.max(6, Math.round(p.size * perspective * sizeMix));
+
+        ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.fillStyle = `rgba(${Math.round(p.r * shade)}, ${Math.round(p.g * shade)}, ${Math.round(p.b * shade)}, ${(alpha * clamp01(0.45 + perspective * 0.65)).toFixed(3)})`;
+        ctx.fillText(p.glyph, px, py);
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
